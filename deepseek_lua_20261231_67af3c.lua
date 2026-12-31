@@ -1,6 +1,5 @@
 -- =========================================================
--- FIH Auto Fish v2
--- PlaceId: 91208628008828
+-- FIH Auto Fish v4.1 (GUI + Auto Loop + Array Boost + ปุ่ม +/-)
 -- =========================================================
 
 local Players = game:GetService("Players")
@@ -10,256 +9,202 @@ local LP = Players.LocalPlayer
 local ok, Fluent = pcall(function()
     return loadstring(game:HttpGet("https://github.com/dawid-scripts/Fluent/releases/latest/download/main.lua"))()
 end)
-if not ok or not Fluent then
-    warn("[FIH] โหลด Fluent ไม่ได้: " .. tostring(Fluent))
-    return
-end
+if not ok or not Fluent then warn("[FIH] โหลด Fluent ไม่ได้") return end
 
 local Remotes = RS:WaitForChild("Remotes", 15)
-if not Remotes then warn("[FIH] ไม่พบ Remotes") return end
-local FishingAction = Remotes:WaitForChild("FishingAction", 15)
-if not FishingAction then warn("[FIH] ไม่พบ FishingAction") return end
+local FA = Remotes:WaitForChild("FishingAction", 15)
+local FS = Remotes:WaitForChild("FishingShow", 15)
+local SG = Remotes:WaitForChild("ShowGear", 15)
+local HI = Remotes:FindFirstChild("HoldItem")
 
-local ShowGear    = Remotes:FindFirstChild("ShowGear")
-local HoldItem    = Remotes:FindFirstChild("HoldItem")
-
-local CONFIG = {
-    rod = "BasicRod",
-    reel = "PlasticReel",
-    line = "PlasticLine",
-    useCurrentPos = true,
-    castDistance = 25,
-    chargeWait = 0.8,
-    biteWait = 8.5,
-    hookInterval = 0.8,
-    hookAttempts = 4,
-    reelWait = 3.0,
-    postLandWait = 2.0,
-    equipBeforeCast = true,
+local GEAR = {
+    Rod  = "PlasticRod",
+    Reel = "ClassicReel",
+    Line = "ClassicLine",
+    Bait = "ClassicBait"
 }
 
-local autoEnabled = false
-local stopRequested = false
-local loopRunning = false
+-- ============ Array Boost ============
+local BASE = {65,1292,1293,1295,1347,1353,1405,1415,1422,1432,1439,1446,1454,1462,1471,1481,1487,1494,1500,1511,1514,1518,1593,1601,1650,1654,1706,1716,1727,1735,1740,1747,1759,1768,1771,1781,1791,1799,1806,1813,1823,1827,1879,1888,1946,1949,2014}
 
+local running = false
+local boostEnabled = true
+local boostMultiplier = 3
+local boostOffset = 10000
+
+local function makeLong()
+    local t = {}
+    for i = 1, boostMultiplier do
+        for _, v in ipairs(BASE) do
+            table.insert(t, v + (i-1) * boostOffset)
+        end
+    end
+    return t
+end
+
+-- ============ Hook ============
+local bite = false
+local oldNamecall
+oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
+    if getnamecallmethod() == "FireServer" then
+        if self == FS then
+            local a1, a2, a3, a4 = ...
+            if a1 == "tense" and type(a4) == "string" and a4:find("bite") then
+                bite = true
+            end
+        elseif self == FA then
+            local args = table.pack(...)
+            if args[1] == "Land" and boostEnabled then
+                return oldNamecall(self, "Land", makeLong(), 0.1, args[4])
+            end
+        end
+    end
+    return oldNamecall(self, ...)
+end)
+
+local function waitBite(timeout)
+    bite = false
+    local t = tick()
+    while not bite and tick() - t < timeout do
+        task.wait(0.05)
+        if not running then return false end
+    end
+    return bite
+end
+
+-- ============ Loop ============
+local stats = { caught = 0, cycles = 0, startedAt = 0 }
+
+local function doCycle()
+    SG:FireServer(GEAR)
+    if HI then HI:FireServer(GEAR.Rod, GEAR.Reel, GEAR.Line) end
+    task.wait(0.2)
+
+    FA:FireServer("Charge")
+    task.wait(0.7)
+
+    local hrp = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+    if not hrp then return end
+
+    local pos = Vector3.new(hrp.Position.X, 0.5, hrp.Position.Z)
+    FA:FireServer("Cast", pos, 1, nil, nil, nil, GEAR.Bait, GEAR.Rod)
+
+    if waitBite(10) then
+        FA:FireServer("Hooked")
+        task.wait(2)
+        FA:FireServer("Land", {14}, 0, {Rod=GEAR.Rod, Line=GEAR.Line, Reel=GEAR.Reel})
+        stats.caught = stats.caught + 1
+    else
+        FA:FireServer("Stop")
+    end
+    stats.cycles = stats.cycles + 1
+    task.wait(0.4)
+end
+
+-- ============ GUI ============
 local Window = Fluent:CreateWindow({
     Title = "FIH Auto Fish",
-    SubTitle = "v2",
+    SubTitle = "v4.1",
     TabWidth = 140,
-    Size = UDim2.fromOffset(430, 330),
+    Size = UDim2.fromOffset(420, 380),
     Acrylic = false,
     Theme = "Dark",
     MinimizeKey = Enum.KeyCode.RightControl
 })
 
-local Tabs = {
-    Main = Window:AddTab({ Title = "ตกปลา", Icon = "fish" }),
-    Settings = Window:AddTab({ Title = "ตั้งค่า", Icon = "settings" })
-}
+local Tab = Window:AddTab({ Title = "ตกปลา", Icon = "fish" })
 
-local StatusPara = Tabs.Main:AddParagraph({ Title = "สถานะ", Content = "พร้อม" })
+local StatsPara = Tab:AddParagraph({ Title = "สถิติ", Content = "ยังไม่เริ่ม" })
 
-local function status(text)
-    pcall(function() StatusPara:SetDesc(text) end)
-    print("[FIH] " .. text)
-end
-
-local function notify(t, c)
+local function refreshStats()
+    local elapsed = stats.startedAt > 0 and (tick() - stats.startedAt) or 0
+    local perMin = elapsed > 0 and math.floor(stats.caught / elapsed * 60) or 0
     pcall(function()
-        Fluent:Notify({ Title = t, Content = c, Duration = 4 })
-    end)
-end
-
-local function doFish()
-    stopRequested = false
-    local char = LP.Character
-    if not char then status("ไม่มีตัวละคร") return false end
-    local hrp = char:FindFirstChild("HumanoidRootPart")
-    if not hrp then status("ไม่มี HRP") return false end
-
-    local rod = CONFIG.rod
-
-    if CONFIG.equipBeforeCast then
-        if ShowGear then
-            pcall(function()
-                ShowGear:FireServer({ Rod = rod, Reel = CONFIG.reel, Line = CONFIG.line })
-            end)
-        end
-        if HoldItem then
-            pcall(function()
-                HoldItem:FireServer(rod, CONFIG.reel, CONFIG.line)
-            end)
-        end
-        task.wait(0.3)
-        if stopRequested then return false end
-    end
-
-    status("Charge...")
-    pcall(function() FishingAction:FireServer("Charge") end)
-    task.wait(CONFIG.chargeWait)
-    if stopRequested then return false end
-
-    local castPos
-    if CONFIG.useCurrentPos then
-        castPos = Vector3.new(hrp.Position.X, 0.5, hrp.Position.Z)
-    else
-        local dir = hrp.CFrame.LookVector
-        castPos = Vector3.new(
-            hrp.Position.X + dir.X * CONFIG.castDistance,
-            0.5,
-            hrp.Position.Z + dir.Z * CONFIG.castDistance
-        )
-    end
-
-    status(string.format("Cast ที่ (%.1f, %.1f, %.1f)", castPos.X, castPos.Y, castPos.Z))
-    pcall(function()
-        FishingAction:FireServer("Cast", castPos, 1, nil, nil, nil, nil, rod, nil)
-    end)
-
-    status("รอปลากัด " .. CONFIG.biteWait .. " วิ")
-    task.wait(CONFIG.biteWait)
-    if stopRequested then return false end
-
-    for i = 1, CONFIG.hookAttempts do
-        if stopRequested then return false end
-        status("Hooked " .. i .. "/" .. CONFIG.hookAttempts)
-        pcall(function() FishingAction:FireServer("Hooked") end)
-        task.wait(CONFIG.hookInterval)
-    end
-
-    status("รอ reel " .. CONFIG.reelWait .. " วิ")
-    task.wait(CONFIG.reelWait)
-    if stopRequested then return false end
-
-    status("Land...")
-    pcall(function()
-        FishingAction:FireServer("Land", {0}, 0, {
-            Rod = rod,
-            Line = CONFIG.line,
-            Reel = CONFIG.reel
-        })
-    end)
-
-    task.wait(CONFIG.postLandWait)
-    return true
-end
-
-local function startLoop()
-    if loopRunning then return end
-    loopRunning = true
-    stopRequested = false
-    task.spawn(function()
-        while autoEnabled and not stopRequested do
-            local ok2, err = pcall(doFish)
-            if not ok2 then status("Error: " .. tostring(err)) end
-            task.wait(0.3)
-        end
-        loopRunning = false
-        status("หยุดแล้ว")
+        StatsPara:SetDesc(string.format(
+            "ตกได้: %d ตัว\nรอบ: %d\nเวลา: %d วิ\nอัตรา: %d/นาที\nBoost: %s (%dx)\nสถานะ: %s",
+            stats.caught, stats.cycles, math.floor(elapsed), perMin,
+            boostEnabled and "เปิด" or "ปิด", boostMultiplier,
+            running and "กำลังตก" or "หยุด"
+        ))
     end)
 end
 
 local AutoToggle
-AutoToggle = Tabs.Main:AddToggle("AutoFish", {
+AutoToggle = Tab:AddToggle("AutoFish", {
     Title = "ออโต้ตกปลา",
     Default = false,
     Callback = function(state)
-        autoEnabled = state
+        running = state
         if state then
-            notify("เปิดออโต้", "เริ่มตกปลา...")
-            startLoop()
+            stats.startedAt = tick()
+            task.spawn(function()
+                while running do
+                    pcall(doCycle)
+                    refreshStats()
+                end
+            end)
+            Fluent:Notify({ Title = "เริ่ม", Content = "ยืนถือเบ็ดรอได้เลย", Duration = 3 })
         else
-            stopRequested = true
-            notify("ปิดออโต้", "หยุดหลังรอบปัจจุบัน")
+            pcall(function() FA:FireServer("Stop") end)
+            Fluent:Notify({ Title = "หยุด", Content = "หยุดตกปลา", Duration = 3 })
         end
     end
 })
 
-Tabs.Main:AddToggle("UseCurrent", {
-    Title = "ใช้ตำแหน่งปัจจุบัน",
-    Description = "ON = ยืนตรงไหนตกตรงนั้น / OFF = เหวี่ยงไปข้างหน้า",
+Tab:AddToggle("Boost", {
+    Title = "Boost Array (ปลาโหด)",
     Default = true,
-    Callback = function(state) CONFIG.useCurrentPos = state end
+    Callback = function(state) boostEnabled = state end
 })
 
-Tabs.Main:AddButton({
-    Title = "ทดสอบ 1 รอบ",
-    Description = "ลองยิง 1 รอบทันที",
+local MultPara = Tab:AddParagraph({
+    Title = "ตัวคูณ Array",
+    Content = tostring(boostMultiplier)
+})
+
+local function updateMultDisplay()
+    pcall(function() MultPara:SetDesc(tostring(boostMultiplier)) end)
+end
+
+Tab:AddButton({
+    Title = "+ เพิ่มตัวคูณ (+1)",
     Callback = function()
-        task.spawn(function()
-            autoEnabled = true
-            stopRequested = false
-            doFish()
-            autoEnabled = false
-        end)
+        boostMultiplier = math.clamp(boostMultiplier + 1, 1, 10)
+        updateMultDisplay()
+        refreshStats()
     end
 })
 
-Tabs.Main:AddButton({
+Tab:AddButton({
+    Title = "- ลดตัวคูณ (-1)",
+    Callback = function()
+        boostMultiplier = math.clamp(boostMultiplier - 1, 1, 10)
+        updateMultDisplay()
+        refreshStats()
+    end
+})
+
+Tab:AddButton({
     Title = "หยุดฉุกเฉิน",
     Callback = function()
-        autoEnabled = false
-        stopRequested = true
+        running = false
         pcall(function() AutoToggle:SetValue(false) end)
-        pcall(function() FishingAction:FireServer("Stop") end)
-        notify("หยุดแล้ว", "หยุดตกปลาทันที")
+        pcall(function() FA:FireServer("Stop") end)
     end
 })
 
-Tabs.Settings:AddInput("RodName", {
-    Title = "ชื่อเบ็ด",
-    Description = "เช่น BasicRod, BambooRod",
-    Default = "BasicRod",
-    Placeholder = "BasicRod",
-    Callback = function(v) CONFIG.rod = v end
-})
+Tab:AddInput("RodIn",  { Title="Rod",  Default=GEAR.Rod,  Callback=function(v) GEAR.Rod=v end })
+Tab:AddInput("ReelIn", { Title="Reel", Default=GEAR.Reel, Callback=function(v) GEAR.Reel=v end })
+Tab:AddInput("LineIn", { Title="Line", Default=GEAR.Line, Callback=function(v) GEAR.Line=v end })
+Tab:AddInput("BaitIn", { Title="Bait", Default=GEAR.Bait, Callback=function(v) GEAR.Bait=v end })
 
-Tabs.Settings:AddInput("ReelName", {
-    Title = "ชื่อ reel",
-    Default = "PlasticReel",
-    Callback = function(v) CONFIG.reel = v end
-})
-
-Tabs.Settings:AddInput("LineName", {
-    Title = "ชื่อ line",
-    Default = "PlasticLine",
-    Callback = function(v) CONFIG.line = v end
-})
-
-Tabs.Settings:AddSlider("CastDist", {
-    Title = "ระยะเหวี่ยง (studs)",
-    Default = 25,
-    Min = 5,
-    Max = 100,
-    Rounding = 0,
-    Callback = function(v) CONFIG.castDistance = v end
-})
-
-Tabs.Settings:AddSlider("BiteWait", {
-    Title = "รอปลากัด (วิ)",
-    Default = 85,
-    Min = 30,
-    Max = 200,
-    Rounding = 1,
-    Callback = function(v) CONFIG.biteWait = v / 10 end
-})
-
-Tabs.Settings:AddSlider("ReelWait", {
-    Title = "รอ reel (วิ)",
-    Default = 30,
-    Min = 10,
-    Max = 80,
-    Rounding = 1,
-    Callback = function(v) CONFIG.reelWait = v / 10 end
-})
-
-Tabs.Settings:AddToggle("AutoEquip", {
-    Title = "ยิง ShowGear + HoldItem ก่อนตก",
-    Description = "เปิดไว้ถ้าเกมไม่ยอมรับ Cast",
-    Default = true,
-    Callback = function(state) CONFIG.equipBeforeCast = state end
-})
+task.spawn(function()
+    while true do
+        task.wait(1)
+        refreshStats()
+    end
+end)
 
 Window:SelectTab(1)
-notify("FIH Auto Fish", "พร้อมใช้งาน — เปิด Toggle เพื่อเริ่ม")
-print("[FIH] โหลดแล้ว")
+Fluent:Notify({ Title = "FIH v4.1", Content = "Boost เปิดไว้แล้ว ลองเลย", Duration = 5 })
+print("[FIH] v4.1 โหลดแล้ว")
