@@ -1,18 +1,13 @@
 -- =========================================================
--- FIH Auto Fish v8 (Hold button via Fire events)
+-- FIH Auto Fish v13 (FishCue-driven + Button Tap + Fallback)
 -- =========================================================
-print("[FIH] v8 loading...")
+print("[FIH] v13 loading...")
 
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
+local CAS = game:GetService("ContextActionService")
 local UIS = game:GetService("UserInputService")
-local VIM = game:GetService("VirtualInputManager")
 local LP = Players.LocalPlayer
-
-local ok, Fluent = pcall(function()
-    return loadstring(game:HttpGet("https://github.com/dawid-scripts/Fluent/releases/latest/download/main.lua"))()
-end)
-if not ok or not Fluent then warn("[FIH] Fluent fail"); return end
 
 local Remotes = RS:WaitForChild("Remotes", 20)
 local FA = Remotes:WaitForChild("FishingAction", 20)
@@ -21,286 +16,324 @@ local HI = Remotes:FindFirstChild("HoldItem")
 
 local GEAR = {Rod="PlasticRod", Reel="ClassicReel", Line="ClassicLine", Bait="ClassicBait"}
 
-local running = false
-local stats = {caught=0, cycles=0, startedAt=0}
+local enabled = false
+local inCycle = false
+local stats = {attempts=0, startedAt=0}
 local statusText = "พร้อม"
-local pressMethodUsed = "-"
-local continueClicks = 0
-local landFallbacks = 0
-local holdDuration = 5
+local tapCount = 0
+local fbCount = 0
 
--- ===== Find Hold / Continue =====
-local function findHold()
-    local pg = LP:FindFirstChild("PlayerGui")
-    local fg = pg and pg:FindFirstChild("Fishing")
-    if not fg then return nil, nil end
-    for _, d in ipairs(fg:GetDescendants()) do
-        if d:IsA("TextLabel") and d.Text == "Hold" and d.Visible then
-            if d.Parent and (d.Parent:IsA("TextButton") or d.Parent:IsA("ImageButton")) then
-                return d.Parent, d
-            end
-            if d.Parent then
-                for _, sib in ipairs(d.Parent:GetChildren()) do
-                    if sib ~= d and (sib:IsA("TextButton") or sib:IsA("ImageButton")) then
-                        return sib, d
-                    end
-                end
-            end
-            return nil, d
-        end
-    end
-    return nil, nil
+-- ===== Fishing button helpers =====
+local function btnInfo()
+    local btn = CAS:GetButton("FishingKey")
+    if not btn then return nil end
+    local p, s = btn.AbsolutePosition, btn.AbsoluteSize
+    return p.X + s.X/2, p.Y + s.Y/2, btn
 end
 
-local function findContinue()
-    local pg = LP:FindFirstChild("PlayerGui")
-    local fg = pg and pg:FindFirstChild("Fishing")
-    if not fg then return nil end
-    for _, d in ipairs(fg:GetDescendants()) do
-        if d:IsA("TextLabel") and d.Text == "Continue" and d.Visible then
-            return d
-        end
-    end
-    return nil
+local function mkInput(x, y, state, uit)
+    return {
+        UserInputType = uit or Enum.UserInputType.Touch,
+        UserInputState = state,
+        Position = Vector3.new(x, y, 0),
+        Delta = Vector3.new(0, 0, 0),
+        KeyCode = Enum.KeyCode.Unknown,
+    }
 end
 
--- ===== Fake input =====
-local function makeFakeInput(x, y, uit)
-    local ok, inp = pcall(function()
-        local i = Instance.new("InputObject")
-        i.UserInputType = uit
-        i.Position = Vector3.new(x, y, 0)
-        return i
-    end)
-    return ok and inp or nil
-end
+local function tryTap(label)
+    local x, y, btn = btnInfo()
+    tapCount = tapCount + 1
 
--- ===== Press =====
-local function tryPress(btn, label)
-    local x, y
+    -- Method 1: Gamepad ButtonR2 (bound in FishingController)
+    local gB = {UserInputType=Enum.UserInputType.Gamepad1, UserInputState=Enum.UserInputState.Begin,
+        KeyCode=Enum.KeyCode.ButtonR2, Position=Vector3.new(0,0,0)}
+    local gE = {UserInputType=Enum.UserInputType.Gamepad1, UserInputState=Enum.UserInputState.End,
+        KeyCode=Enum.KeyCode.ButtonR2, Position=Vector3.new(0,0,0)}
+    pcall(function() firesignal(UIS.InputBegan, gB, false) end)
+    task.wait(0.02)
+    pcall(function() firesignal(UIS.InputEnded, gE, false) end)
+
+    -- Method 2: Touch at button pos
     if btn then
-        x = btn.AbsolutePosition.X + btn.AbsoluteSize.X/2
-        y = btn.AbsolutePosition.Y + btn.AbsoluteSize.Y/2
-    elseif label then
-        x = label.AbsolutePosition.X + label.AbsoluteSize.X/2
-        y = label.AbsolutePosition.Y + label.AbsoluteSize.Y/2
-    else return "no-target" end
+        local b = mkInput(x, y, Enum.UserInputState.Begin)
+        local e = mkInput(x, y, Enum.UserInputState.End)
+        pcall(function() firesignal(UIS.InputBegan, b, false) end)
+        task.wait(0.02)
+        pcall(function() firesignal(UIS.InputEnded, e, false) end)
 
+        -- Method 3: Button signals
+        pcall(function() firesignal(btn.InputBegan, b) end)
+        pcall(function() firesignal(btn.InputEnded, e) end)
+        pcall(function() firesignal(btn.MouseButton1Down) end)
+        pcall(function() firesignal(btn.MouseButton1Up) end)
+        pcall(function() firesignal(btn.Activated) end)
+    end
+
+    statusText = "tap(" .. label .. ") #" .. tapCount
+end
+
+local function tryHold()
+    local x, y, btn = btnInfo()
+    local gB = {UserInputType=Enum.UserInputType.Gamepad1, UserInputState=Enum.UserInputState.Begin,
+        KeyCode=Enum.KeyCode.ButtonR2, Position=Vector3.new(0,0,0)}
+    pcall(function() firesignal(UIS.InputBegan, gB, false) end)
     if btn then
-        if pcall(function() btn.MouseButton1Down:Fire() end) then
-            return "MouseButton1Down"
-        end
+        local b = mkInput(x, y, Enum.UserInputState.Begin)
+        pcall(function() firesignal(UIS.InputBegan, b, false) end)
+        pcall(function() firesignal(btn.InputBegan, b) end)
+        pcall(function() firesignal(btn.MouseButton1Down) end)
     end
-    for _, uit in ipairs({Enum.UserInputType.Touch, Enum.UserInputType.MouseButton1}) do
-        local inp = makeFakeInput(x, y, uit)
-        if inp and pcall(function() UIS.InputBegan:Fire(inp, false) end) then
-            return "UIS.InputBegan-" .. tostring(uit):gsub("Enum%.UserInputType%.", "")
-        end
-    end
-    local inp = makeFakeInput(x, y, Enum.UserInputType.Touch)
-    if inp and pcall(function() UIS.TouchStarted:Fire(inp) end) then
-        return "UIS.TouchStarted"
-    end
-    if btn and pcall(function() btn.Activated:Fire() end) then
-        return "Activated"
-    end
-    if pcall(function() VIM:SendMouseButtonEvent(x, y, 0, true, game, 1) end) then
-        return "VIM"
-    end
-    return "all-failed"
 end
 
-local function tryRelease(btn, label)
-    local x, y
+local function tryRelease()
+    local x, y, btn = btnInfo()
+    local gE = {UserInputType=Enum.UserInputType.Gamepad1, UserInputState=Enum.UserInputState.End,
+        KeyCode=Enum.KeyCode.ButtonR2, Position=Vector3.new(0,0,0)}
+    pcall(function() firesignal(UIS.InputEnded, gE, false) end)
     if btn then
-        x = btn.AbsolutePosition.X + btn.AbsoluteSize.X/2
-        y = btn.AbsolutePosition.Y + btn.AbsoluteSize.Y/2
-    elseif label then
-        x = label.AbsolutePosition.X + label.AbsoluteSize.X/2
-        y = label.AbsolutePosition.Y + label.AbsoluteSize.Y/2
-    else return end
-
-    if btn then pcall(function() btn.MouseButton1Up:Fire() end) end
-    for _, uit in ipairs({Enum.UserInputType.Touch, Enum.UserInputType.MouseButton1}) do
-        local inp = makeFakeInput(x, y, uit)
-        if inp then
-            pcall(function() UIS.InputEnded:Fire(inp, false) end)
-            pcall(function() UIS.TouchEnded:Fire(inp) end)
-        end
+        local e = mkInput(x, y, Enum.UserInputState.End)
+        pcall(function() firesignal(UIS.InputEnded, e, false) end)
+        pcall(function() firesignal(btn.InputEnded, e) end)
+        pcall(function() firesignal(btn.MouseButton1Up) end)
     end
-    pcall(function() VIM:SendMouseButtonEvent(x, y, 0, false, game, 1) end)
 end
 
-local function clickContinue(cont)
-    local x = cont.AbsolutePosition.X + cont.AbsoluteSize.X/2
-    local y = cont.AbsolutePosition.Y + cont.AbsoluteSize.Y/2
-
-    if cont.Parent and (cont.Parent:IsA("TextButton") or cont.Parent:IsA("ImageButton")) then
-        pcall(function() cont.Parent.MouseButton1Click:Fire() end)
-    end
-
-    local inp = makeFakeInput(x, y, Enum.UserInputType.Touch)
-    if inp then pcall(function() UIS.InputBegan:Fire(inp, false) end) end
-    local inp2 = makeFakeInput(x, y, Enum.UserInputType.Touch)
-    if inp2 then pcall(function() UIS.InputEnded:Fire(inp2, false) end) end
-end
-
--- ===== Cycle =====
-local function doCycle()
-    statusText = "ShowGear"
-    SG:FireServer(GEAR)
-    if HI then HI:FireServer(GEAR.Rod, GEAR.Reel, GEAR.Line) end
-    task.wait(0.2)
-
-    statusText = "Charge"
-    FA:FireServer("Charge")
-    task.wait(0.8)
-
+-- ===== Fallback remotes =====
+local function fbCast()
     local hrp = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
     if not hrp then return end
     local pos = Vector3.new(hrp.Position.X, 0.5, hrp.Position.Z)
-
-    statusText = "Cast"
-    FA:FireServer("Cast", pos, 1, nil, nil, nil, GEAR.Bait, GEAR.Rod)
-    task.wait(5)
-
-    statusText = "Hooked"
-    FA:FireServer("Hooked")
-    task.wait(0.5)
-
-    statusText = "รอ Hold..."
-    local btn, label
-    for i = 1, 40 do
-        btn, label = findHold()
-        if btn or label then break end
-        task.wait(0.1)
-        if not running then return end
-    end
-
-    if not btn and not label then
-        statusText = "ไม่เจอ Hold - ส่ง Land"
-        FA:FireServer("Land", {14}, 0, {Rod=GEAR.Rod, Line=GEAR.Line, Reel=GEAR.Reel})
-        landFallbacks = landFallbacks + 1
-        stats.caught = stats.caught + 1
-        stats.cycles = stats.cycles + 1
-        task.wait(1)
-        return
-    end
-
-    local method = tryPress(btn, label)
-    pressMethodUsed = method
-    statusText = "Hold: " .. method
-
-    task.wait(holdDuration)
-    tryRelease(btn, label)
-
-    task.wait(1)
-    local cont = findContinue()
-    if cont then
-        clickContinue(cont)
-        continueClicks = continueClicks + 1
-        stats.caught = stats.caught + 1
-        statusText = "Continue - สำเร็จ!"
-    else
-        statusText = "ไม่เจอ Continue - ส่ง Land"
-        FA:FireServer("Land", {14}, 0, {Rod=GEAR.Rod, Line=GEAR.Line, Reel=GEAR.Reel})
-        landFallbacks = landFallbacks + 1
-    end
-
-    stats.cycles = stats.cycles + 1
-    task.wait(1.5)
+    pcall(function() FA:FireServer("Cast", pos, 1, nil, nil, nil, GEAR.Bait, GEAR.Rod) end)
+    fbCount = fbCount + 1
+    statusText = "fb-Cast #" .. fbCount
 end
 
--- ===== GUI =====
-local Window = Fluent:CreateWindow({
-    Title = "FIH Auto Fish",
-    SubTitle = "v8",
-    TabWidth = 140,
-    Size = UDim2.fromOffset(420, 400),
-    Acrylic = false,
-    Theme = "Dark",
-    MinimizeKey = Enum.KeyCode.RightControl
-})
-
-local Tab = Window:AddTab({ Title = "ตกปลา", Icon = "fish" })
-local StatsPara = Tab:AddParagraph({ Title = "สถิติ", Content = "ยังไม่เริ่ม" })
-
-local function refresh()
-    local elapsed = stats.startedAt > 0 and (tick() - stats.startedAt) or 0
-    local perMin = elapsed > 0 and math.floor(stats.caught / elapsed * 60) or 0
-    pcall(function()
-        StatsPara:SetDesc(string.format(
-            "ตกได้: %d\nรอบ: %d\nเวลา: %d วิ\nอัตรา: %d/นาที\nPress: %s\nContinue: %d | Land: %d\nHold: %.1f วิ\nสถานะ: %s",
-            stats.caught, stats.cycles, math.floor(elapsed), perMin,
-            pressMethodUsed, continueClicks, landFallbacks, holdDuration,
-            running and statusText or "หยุด"
-        ))
-    end)
+local function fbHooked()
+    pcall(function() FA:FireServer("Hooked") end)
+    fbCount = fbCount + 1
+    statusText = "fb-Hooked #" .. fbCount
 end
 
-local AutoToggle
-AutoToggle = Tab:AddToggle("AutoFish", {
-    Title = "ออโต้ตกปลา (Hold Fire)",
-    Default = false,
-    Callback = function(state)
-        running = state
-        if state then
-            stats.startedAt = tick()
-            task.spawn(function()
-                while running do
-                    pcall(doCycle)
-                    refresh()
+-- ===== FishCue handler =====
+LP:GetAttributeChangedSignal("FishCue"):Connect(function()
+    if not enabled then return end
+    local cue = LP:GetAttribute("FishCue")
+    local state = LP:GetAttribute("FishState")
+
+    if cue == "now" then
+        tryTap("cue-now")
+        if state == "bite" then
+            task.delay(1.2, function()
+                if enabled and LP:GetAttribute("FishState") == "bite" then
+                    fbHooked()
                 end
             end)
-            Fluent:Notify({Title="เริ่ม", Content="ยืนขอบน้ำรอได้เลย", Duration=3})
-        else
-            pcall(function() FA:FireServer("Stop") end)
-            Fluent:Notify({Title="หยุด", Content="หยุดตกปลา", Duration=3})
+        end
+    elseif cue == "hold" then
+        if state == "charging" or state == "fighting" then
+            tryHold()
+        end
+    elseif cue == "release" then
+        if state == "charging" then
+            tryRelease()
+            task.delay(1.2, function()
+                if enabled and LP:GetAttribute("FishState") == "charging" then
+                    fbCast()
+                end
+            end)
+        elseif state == "fighting" then
+            tryRelease()
         end
     end
-})
+end)
 
-Tab:AddButton({
-    Title = "ทดสอบ Find Hold",
-    Callback = function()
-        local btn, label = findHold()
-        if btn then
-            statusText = "btn: " .. btn.Name .. " (" .. btn.ClassName .. ")"
-        elseif label then
-            statusText = "label only: " .. label.Name
-        else
-            statusText = "ไม่เจอ Hold (ตกปลาอยู่ไหม?)"
-        end
-        refresh()
+-- ===== Cycle detection =====
+LP:GetAttributeChangedSignal("Fishing"):Connect(function()
+    local f = LP:GetAttribute("Fishing")
+    if f == true then
+        inCycle = true
+        stats.attempts = stats.attempts + 1
+    else
+        inCycle = false
     end
-})
+end)
 
-Tab:AddButton({
-    Title = "+ Hold (+1 วิ)",
-    Callback = function() holdDuration = math.min(15, holdDuration + 1); refresh() end
-})
-Tab:AddButton({
-    Title = "- Hold (-1 วิ)",
-    Callback = function() holdDuration = math.max(2, holdDuration - 1); refresh() end
-})
-
-Tab:AddButton({
-    Title = "หยุดฉุกเฉิน",
-    Callback = function()
-        running = false
-        pcall(function() AutoToggle:SetValue(false) end)
-        pcall(function() FA:FireServer("Stop") end)
-    end
-})
-
-Tab:AddInput("RodIn",  {Title="Rod",  Default=GEAR.Rod,  Callback=function(v) GEAR.Rod=v end})
-Tab:AddInput("ReelIn", {Title="Reel", Default=GEAR.Reel, Callback=function(v) GEAR.Reel=v end})
-Tab:AddInput("LineIn", {Title="Line", Default=GEAR.Line, Callback=function(v) GEAR.Line=v end})
-Tab:AddInput("BaitIn", {Title="Bait", Default=GEAR.Bait, Callback=function(v) GEAR.Bait=v end})
+local function startCycle()
+    if not enabled or inCycle then return end
+    if LP:GetAttribute("RodOut") ~= true then statusText = "no-rod"; return end
+    if LP:GetAttribute("CastAim") ~= true then statusText = "no-aim"; return end
+    pcall(function() SG:FireServer(GEAR) end)
+    if HI then pcall(function() HI:FireServer(GEAR.Rod, GEAR.Reel, GEAR.Line) end) end
+    task.wait(0.15)
+    pcall(function() FA:FireServer("Charge") end)
+    statusText = "charging..."
+end
 
 task.spawn(function()
     while true do
-        task.wait(1)
+        task.wait(0.7)
+        if enabled and not inCycle then
+            local s = LP:GetAttribute("FishState") or "?"
+            if s == "ready" or s == "idle" then
+                startCycle()
+            end
+        end
+    end
+end)
+
+-- Stuck detection
+task.spawn(function()
+    local lastS, lastT = "", tick()
+    while true do
+        task.wait(0.5)
+        if enabled then
+            local s = LP:GetAttribute("FishState") or "?"
+            if s ~= lastS then lastS, lastT = s, tick()
+            elseif tick() - lastT > 30 then
+                pcall(function() FA:FireServer("Stop") end)
+                inCycle = false
+                lastT = tick()
+                statusText = "stuck-" .. s
+            end
+        end
+    end
+end)
+
+-- ===== GUI =====
+local sg = Instance.new("ScreenGui")
+sg.Name = "FIH_v13"
+sg.ResetOnSpawn = false
+sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+sg.Parent = LP:WaitForChild("PlayerGui")
+
+local frame = Instance.new("Frame")
+frame.Size = UDim2.new(0, 290, 0, 250)
+frame.Position = UDim2.new(0, 15, 0, 70)
+frame.BackgroundColor3 = Color3.fromRGB(25, 25, 35)
+frame.BorderSizePixel = 0
+frame.Active = true
+frame.Parent = sg
+Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 8)
+
+local dragBar = Instance.new("Frame")
+dragBar.Size = UDim2.new(1, 0, 0, 26)
+dragBar.BackgroundColor3 = Color3.fromRGB(45, 45, 60)
+dragBar.Parent = frame
+Instance.new("UICorner", dragBar).CornerRadius = UDim.new(0, 8)
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -10, 1, 0)
+title.Position = UDim2.new(0, 8, 0, 0)
+title.BackgroundTransparency = 1
+title.Text = "FIH Auto Fish v13"
+title.TextColor3 = Color3.new(1, 1, 1)
+title.TextScaled = true
+title.Font = Enum.Font.GothamBold
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Parent = dragBar
+
+local infoLbl = Instance.new("TextLabel")
+infoLbl.Size = UDim2.new(1, -20, 0, 140)
+infoLbl.Position = UDim2.new(0, 10, 0, 30)
+infoLbl.BackgroundTransparency = 1
+infoLbl.TextColor3 = Color3.fromRGB(220, 220, 220)
+infoLbl.TextScaled = true
+infoLbl.Font = Enum.Font.Gotham
+infoLbl.TextWrapped = true
+infoLbl.TextYAlignment = Enum.TextYAlignment.Top
+infoLbl.Text = "ยังไม่เริ่ม"
+infoLbl.Parent = frame
+
+local toggleBtn = Instance.new("TextButton")
+toggleBtn.Size = UDim2.new(0.9, 0, 0, 34)
+toggleBtn.Position = UDim2.new(0.05, 0, 0, 175)
+toggleBtn.BackgroundColor3 = Color3.fromRGB(40, 140, 60)
+toggleBtn.TextColor3 = Color3.new(1, 1, 1)
+toggleBtn.TextScaled = true
+toggleBtn.Text = "เริ่มออโต้"
+toggleBtn.Font = Enum.Font.GothamBold
+toggleBtn.Parent = frame
+Instance.new("UICorner", toggleBtn).CornerRadius = UDim.new(0, 6)
+
+local stopBtn = Instance.new("TextButton")
+stopBtn.Size = UDim2.new(0.9, 0, 0, 28)
+stopBtn.Position = UDim2.new(0.05, 0, 0, 215)
+stopBtn.BackgroundColor3 = Color3.fromRGB(180, 70, 50)
+stopBtn.TextColor3 = Color3.new(1, 1, 1)
+stopBtn.TextScaled = true
+stopBtn.Text = "หยุดฉุกเฉิน"
+stopBtn.Font = Enum.Font.GothamBold
+stopBtn.Parent = frame
+Instance.new("UICorner", stopBtn).CornerRadius = UDim.new(0, 6)
+
+-- Drag
+local dragging, dragStart, startPos
+dragBar.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+    or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = true; dragStart = input.Position; startPos = frame.Position
+    end
+end)
+dragBar.InputChanged:Connect(function(input)
+    if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
+    or input.UserInputType == Enum.UserInputType.Touch) then
+        local d = input.Position - dragStart
+        frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+    end
+end)
+dragBar.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+    or input.UserInputType == Enum.UserInputType.Touch then dragging = false end
+end)
+
+local function refresh()
+    local elapsed = stats.startedAt > 0 and (tick() - stats.startedAt) or 0
+    local perMin = elapsed > 0 and math.floor(stats.attempts / elapsed * 60) or 0
+    pcall(function()
+        infoLbl.Text = string.format(
+            "รอบ: %d | เวลา: %d วิ\nอัตรา: %d/นาที\ntap: %d | fb: %d\nstate: %s\ncue: %s\n%s",
+            stats.attempts, math.floor(elapsed), perMin, tapCount, fbCount,
+            LP:GetAttribute("FishState") or "?",
+            LP:GetAttribute("FishCue") or "?",
+            enabled and statusText or "หยุด"
+        )
+    end)
+end
+
+toggleBtn.MouseButton1Click:Connect(function()
+    enabled = not enabled
+    if enabled then
+        stats.startedAt = tick()
+        toggleBtn.Text = "หยุดออโต้"
+        toggleBtn.BackgroundColor3 = Color3.fromRGB(200, 140, 40)
+    else
+        toggleBtn.Text = "เริ่มออโต้"
+        toggleBtn.BackgroundColor3 = Color3.fromRGB(40, 140, 60)
+        pcall(function() FA:FireServer("Stop") end)
+    end
+end)
+
+stopBtn.MouseButton1Click:Connect(function()
+    enabled = false
+    inCycle = false
+    toggleBtn.Text = "เริ่มออโต้"
+    toggleBtn.BackgroundColor3 = Color3.fromRGB(40, 140, 60)
+    pcall(function() FA:FireServer("Stop") end)
+end)
+
+task.spawn(function()
+    while true do
+        task.wait(0.5)
+        refresh()
+    end
+end)
+
+print("[FIH] v13 ready")
+print("  FishState=", LP:GetAttribute("FishState"))
+print("  CastAim=", LP:GetAttribute("CastAim"))
+print("  RodOut=", LP:GetAttribute("RodOut"))
+print("  FishingKey btn=", CAS:GetButton("FishingKey") and "EXISTS" or "nil")1)
         refresh()
     end
 end)
