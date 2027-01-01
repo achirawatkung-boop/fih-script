@@ -1,247 +1,205 @@
--- ===== Fishing Debug GUI (ลากได้/เปิดปิดได้/โชว์ log) =====
+-- =========================================================
+-- FIH Auto Fish v15 (รอ 15 วิ หลัง Hooked → ได้ Rare++)
+-- =========================================================
+print("[FIH] v15 loading...")
+
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
-local UIS = game:GetService("UserInputService")
 local LP = Players.LocalPlayer
 
-local Remotes = RS:WaitForChild("Remotes", 10)
-local FA = Remotes and Remotes:WaitForChild("FishingAction", 10)
+local Remotes = RS:WaitForChild("Remotes", 20)
+local FA = Remotes:WaitForChild("FishingAction", 20)
+local SG = Remotes:WaitForChild("ShowGear", 20)
+local HI = Remotes:FindFirstChild("HoldItem")
 
--- GUI
-local gui = Instance.new("ScreenGui")
-gui.Name = "FishDebugGUI"
-gui.ResetOnSpawn = false
-gui.DisplayOrder = 999
-gui.Parent = LP:WaitForChild("PlayerGui")
+local GEAR = {Rod="PlasticRod", Reel="ClassicReel", Line="ClassicLine", Bait="ClassicBait"}
+
+local enabled = false
+local stats = {attempts=0, landed=0, fails=0, rare=0, startedAt=0}
+local statusText = "พร้อม"
+local lastArrayLen = 0
+local notifyMsg, notifyUntil = "", 0
+
+-- hook ดู Land (อ่าน array length)
+local oldNC
+oldNC = hookmetamethod(game, "__namecall", function(self, ...)
+    if getnamecallmethod() == "FireServer" and rawequal(self, FA) then
+        local a1, a2 = ...
+        if a1 == "Land" and type(a2) == "table" then
+            lastArrayLen = #a2
+        end
+    end
+    return oldNC(self, ...)
+end)
+
+local function notify(msg)
+    notifyMsg, notifyUntil = msg, tick() + 5
+    print("[FIH] " .. msg)
+end
+
+local function doCycle()
+    if not enabled then return end
+    if LP:GetAttribute("RodOut") ~= true then statusText = "รอถือเบ็ด"; task.wait(0.5); return end
+    if LP:GetAttribute("CastAim") ~= true then statusText = "หันไปทางน้ำ"; task.wait(0.5); return end
+
+    lastArrayLen = 0
+    stats.attempts = stats.attempts + 1
+
+    -- ShowGear + Charge
+    pcall(function() SG:FireServer(GEAR) end)
+    if HI then pcall(function() HI:FireServer(GEAR.Rod, GEAR.Reel, GEAR.Line) end) end
+    task.wait(0.15)
+    statusText = "Charge"
+    pcall(function() FA:FireServer("Charge") end)
+    task.wait(0.75)
+
+    -- Cast
+    local hrp = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+    if not hrp then return end
+    local pos = Vector3.new(hrp.Position.X, 0.5, hrp.Position.Z)
+    statusText = "Cast"
+    pcall(function() FA:FireServer("Cast", pos, 1, nil, nil, nil, GEAR.Bait, GEAR.Rod) end)
+
+    -- รอปลากัด (state == "bite")
+    statusText = "รอปลากัด..."
+    local bite = false
+    local t = tick()
+    while tick() - t < 12 and enabled do
+        local s = LP:GetAttribute("FishState")
+        if s == "bite" then bite = true; break end
+        if s == "ready" or s == "idle" then break end
+        task.wait(0.05)
+    end
+    if not bite then
+        statusText = "ไม่กัด"
+        stats.fails = stats.fails + 1
+        pcall(function() FA:FireServer("Stop") end)
+        task.wait(0.5); return
+    end
+
+    -- Hooked
+    statusText = "Hooked"
+    pcall(function() FA:FireServer("Hooked") end)
+
+    -- ⭐ รอ 15 วิ ให้เกมสร้าง array เอง (Rare++)
+    statusText = "รอ reel/วงแหวน 15 วิ..."
+    local t2 = tick()
+    while tick() - t2 < 15 and enabled do
+        local s = LP:GetAttribute("FishState")
+        if s == "landing" then break end -- เกมยิง Land เองแล้ว
+        task.wait(0.1)
+    end
+
+    -- ถ้ายังไม่จบ -> fallback Land {14} (common)
+    local s = LP:GetAttribute("FishState")
+    if s ~= "landing" then
+        statusText = "fallback Land {14}"
+        pcall(function()
+            FA:FireServer("Land", {14}, 0, {Rod=GEAR.Rod, Line=GEAR.Line, Reel=GEAR.Reel})
+        end)
+        task.wait(0.5)
+    end
+
+    -- สรุป
+    stats.landed = stats.landed + 1
+    if lastArrayLen >= 5 then
+        stats.rare = stats.rare + 1
+        notify("🎣 Rare++! (array " .. lastArrayLen .. " ตัว)")
+    else
+        notify("🎣 ได้ปลา (array " .. lastArrayLen .. ")")
+    end
+    task.wait(1.5)
+end
+
+-- Loop
+task.spawn(function()
+    while true do
+        task.wait(0.2)
+        if enabled then pcall(doCycle) end
+    end
+end)
+
+-- GUI (สั้นๆ)
+local sg = Instance.new("ScreenGui")
+sg.Name = "FIH_v15"; sg.ResetOnSpawn = false; sg.Parent = LP:WaitForChild("PlayerGui")
 
 local frame = Instance.new("Frame")
-frame.Size = UDim2.new(0, 270, 0, 230)
-frame.Position = UDim2.new(0, 15, 0, 70)
-frame.BackgroundColor3 = Color3.fromRGB(20, 20, 25)
-frame.BackgroundTransparency = 0.15
-frame.BorderSizePixel = 0
-frame.Active = true
-frame.Parent = gui
-Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 10)
+frame.Size = UDim2.new(0, 290, 0, 240); frame.Position = UDim2.new(0, 15, 0, 60)
+frame.BackgroundColor3 = Color3.fromRGB(25,25,35); frame.BorderSizePixel = 0; frame.Active = true
+frame.Parent = sg; Instance.new("UICorner", frame).CornerRadius = UDim.new(0,8)
 
-local stroke = Instance.new("UIStroke", frame)
-stroke.Color = Color3.fromRGB(90, 200, 255)
-stroke.Thickness = 1.5
+local bar = Instance.new("Frame")
+bar.Size = UDim2.new(1,0,0,26); bar.BackgroundColor3 = Color3.fromRGB(45,45,60); bar.Parent = frame
+Instance.new("UICorner", bar).CornerRadius = UDim.new(0,8)
 
 local title = Instance.new("TextLabel")
-title.Size = UDim2.new(1, -40, 0, 28)
-title.Position = UDim2.new(0, 8, 0, 2)
-title.BackgroundTransparency = 1
-title.Text = "🎣 Fishing Debug"
-title.TextColor3 = Color3.fromRGB(255, 255, 120)
-title.TextScaled = true
-title.Font = Enum.Font.GothamBold
-title.Parent = frame
+title.Size = UDim2.new(1,-10,1,0); title.Position = UDim2.new(0,8,0,0)
+title.BackgroundTransparency = 1; title.Text = "FIH Auto Fish v15"
+title.TextColor3 = Color3.new(1,1,1); title.TextScaled = true
+title.Font = Enum.Font.GothamBold; title.TextXAlignment = Enum.TextXAlignment.Left; title.Parent = bar
 
-local btnMin = Instance.new("TextButton")
-btnMin.Size = UDim2.new(0, 28, 0, 28)
-btnMin.Position = UDim2.new(1, -32, 0, 2)
-btnMin.BackgroundColor3 = Color3.fromRGB(50, 50, 60)
-btnMin.Text = "—"
-btnMin.TextColor3 = Color3.new(1, 1, 1)
-btnMin.TextScaled = true
-btnMin.Parent = frame
-Instance.new("UICorner", btnMin).CornerRadius = UDim.new(0, 6)
+local info = Instance.new("TextLabel")
+info.Size = UDim2.new(1,-20,0,145); info.Position = UDim2.new(0,10,0,30)
+info.BackgroundTransparency = 1; info.TextColor3 = Color3.fromRGB(220,220,220)
+info.TextScaled = true; info.Font = Enum.Font.Gotham; info.TextWrapped = true
+info.TextYAlignment = Enum.TextYAlignment.Top; info.Text = "พร้อม"; info.Parent = frame
 
-local btnToggle = Instance.new("TextButton")
-btnToggle.Size = UDim2.new(0.48, -6, 0, 32)
-btnToggle.Position = UDim2.new(0, 8, 0, 34)
-btnToggle.BackgroundColor3 = Color3.fromRGB(40, 140, 60)
-btnToggle.Text = "Hook: เปิด"
-btnToggle.TextColor3 = Color3.new(1, 1, 1)
-btnToggle.TextScaled = true
-btnToggle.Font = Enum.Font.GothamBold
-btnToggle.Parent = frame
-Instance.new("UICorner", btnToggle).CornerRadius = UDim.new(0, 6)
+local ntf = Instance.new("TextLabel")
+ntf.Size = UDim2.new(1,-20,0,24); ntf.Position = UDim2.new(0,10,0,175)
+ntf.BackgroundColor3 = Color3.fromRGB(60,120,60); ntf.TextColor3 = Color3.new(1,1,1)
+ntf.TextScaled = true; ntf.Font = Enum.Font.GothamBold; ntf.Text = ""; ntf.Visible = false
+ntf.Parent = frame; Instance.new("UICorner", ntf).CornerRadius = UDim.new(0,5)
 
-local btnCast = Instance.new("TextButton")
-btnCast.Size = UDim2.new(0.48, -6, 0, 32)
-btnCast.Position = UDim2.new(0.52, 0, 0, 34)
-btnCast.BackgroundColor3 = Color3.fromRGB(40, 90, 160)
-btnCast.Text = "ทดสอบยิง"
-btnCast.TextColor3 = Color3.new(1, 1, 1)
-btnCast.TextScaled = true
-btnCast.Font = Enum.Font.GothamBold
-btnCast.Parent = frame
-Instance.new("UICorner", btnCast).CornerRadius = UDim.new(0, 6)
+local btn = Instance.new("TextButton")
+btn.Size = UDim2.new(0.9,0,0,34); btn.Position = UDim2.new(0.05,0,0,203)
+btn.BackgroundColor3 = Color3.fromRGB(40,140,60); btn.TextColor3 = Color3.new(1,1,1)
+btn.TextScaled = true; btn.Text = "เริ่มออโต้"; btn.Font = Enum.Font.GothamBold
+btn.Parent = frame; Instance.new("UICorner", btn).CornerRadius = UDim.new(0,6)
 
-local logBox = Instance.new("TextLabel")
-logBox.Size = UDim2.new(1, -16, 1, -80)
-logBox.Position = UDim2.new(0, 8, 0, 72)
-logBox.BackgroundColor3 = Color3.fromRGB(5, 5, 10)
-logBox.BackgroundTransparency = 0.2
-logBox.Text = "รอเริ่ม..."
-logBox.TextColor3 = Color3.fromRGB(220, 255, 220)
-logBox.TextScaled = false
-logBox.TextSize = 13
-logBox.TextWrapped = true
-logBox.TextXAlignment = Enum.TextXAlignment.Left
-logBox.TextYAlignment = Enum.TextYAlignment.Top
-logBox.Font = Enum.Font.Code
-logBox.Parent = frame
-Instance.new("UICorner", logBox).CornerRadius = UDim.new(0, 6)
-
--- ปุ่มเล็กตอนย่อ
-local miniBtn = Instance.new("TextButton")
-miniBtn.Size = UDim2.new(0, 64, 0, 34)
-miniBtn.Position = UDim2.new(0, 15, 0, 70)
-miniBtn.BackgroundColor3 = Color3.fromRGB(20, 20, 25)
-miniBtn.Text = "🎣 GUI"
-miniBtn.TextColor3 = Color3.fromRGB(255, 255, 120)
-miniBtn.TextScaled = true
-miniBtn.Visible = false
-miniBtn.Parent = gui
-Instance.new("UICorner", miniBtn).CornerRadius = UDim.new(0, 8)
-
--- ลากย้าย
-local dragging, dragInput, dragStart, startPos
-frame.InputBegan:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-        dragging = true
-        dragStart = input.Position
-        startPos = frame.Position
-        input.Changed:Connect(function()
-            if input.UserInputState == Enum.UserInputState.End then
-                dragging = false
-            end
-        end)
+local dragging, dragStart, startPos
+bar.InputBegan:Connect(function(i)
+    if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+        dragging, dragStart, startPos = true, i.Position, frame.Position
     end
 end)
-frame.InputChanged:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
-        dragInput = input
+bar.InputChanged:Connect(function(i)
+    if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+        local d = i.Position - dragStart
+        frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset+d.X, startPos.Y.Scale, startPos.Y.Offset+d.Y)
     end
 end)
-UIS.InputChanged:Connect(function(input)
-    if input == dragInput and dragging then
-        local delta = input.Position - dragStart
-        frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
-    end
+bar.InputEnded:Connect(function(i)
+    if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then dragging = false end
 end)
 
-btnMin.MouseButton1Click:Connect(function()
-    frame.Visible = false
-    miniBtn.Visible = true
-end)
-miniBtn.MouseButton1Click:Connect(function()
-    frame.Visible = true
-    miniBtn.Visible = false
-end)
-
--- ตัวแปร
-local hookEnabled = true
-local logs = {}
-
-local function fmt(v)
-    local t = typeof(v)
-    if t == "Vector3" then
-        return string.format("V(%.1f,%.1f,%.1f)", v.X, v.Y, v.Z)
-    elseif t == "table" then
-        local parts = {}
-        local n = 0
-        for k, val in pairs(v) do
-            n = n + 1
-            if n <= 6 then
-                table.insert(parts, tostring(k).."="..tostring(val))
-            end
-        end
-        if n > 6 then table.insert(parts, "...+"..(n-6)) end
-        return "{"..table.concat(parts, ",").."}"
-    elseif t == "Instance" then
-        return v.Name
+local lastToggle = 0
+btn.MouseButton1Click:Connect(function()
+    if tick() - lastToggle < 0.6 then return end
+    lastToggle = tick()
+    enabled = not enabled
+    if enabled then
+        stats.startedAt = tick()
+        btn.Text = "หยุดออโต้"; btn.BackgroundColor3 = Color3.fromRGB(200,140,40)
     else
-        return tostring(v)
+        btn.Text = "เริ่มออโต้"; btn.BackgroundColor3 = Color3.fromRGB(40,140,60)
+        pcall(function() FA:FireServer("Stop") end)
     end
-end
+end)
 
-local function fmtArgs(...)
-    local a = {...}
-    local out = {}
-    for i = 1, #a do out[i] = fmt(a[i]) end
-    return table.concat(out, " | ")
-end
-
-local function addLog(line)
-    if not hookEnabled then return end
-    print(line)
-    table.insert(logs, line)
-    while #logs > 7 do table.remove(logs, 1) end
-    logBox.Text = table.concat(logs, "\n")
-end
-
--- Hook ขาออก
-if FA then
-    local ok, oldNamecall = pcall(function()
-        return hookmetamethod(game, "__namecall", function(self, ...)
-            if hookEnabled and getnamecallmethod() == "FireServer" and self == FA then
-                addLog("[OUT] "..fmtArgs(...))
-            end
-            return oldNamecall(self, ...)
-        end)
-    end)
-    if not ok then
-        addLog("[WARN] hookmetamethod ใช้ไม่ได้บน Executor นี้")
-    end
-end
-
--- ดักขาเข้า
-for _, name in ipairs({"FishingAction", "FishingUpdate", "FishingShow"}) do
-    local r = Remotes and Remotes:FindFirstChild(name)
-    if r and r:IsA("RemoteEvent") then
-        r.OnClientEvent:Connect(function(...)
-            addLog("[IN "..name.."] "..fmtArgs(...))
+task.spawn(function()
+    while true do
+        task.wait(0.5)
+        local el = stats.startedAt > 0 and (tick() - stats.startedAt) or 0
+        pcall(function()
+            info.Text = string.format(
+                "รอบ: %d | ได้: %d | Rare++: %d\nพลาด: %d | เวลา: %d วิ\narray ล่าสุด: %d\nstate: %s\n%s",
+                stats.attempts, stats.landed, stats.rare, stats.fails,
+                math.floor(el), lastArrayLen,
+                LP:GetAttribute("FishState") or "?", enabled and statusText or "หยุด")
+            if tick() < notifyUntil then ntf.Visible = true; ntf.Text = notifyMsg
+            else ntf.Visible = false end
         end)
     end
-end
-
--- ติดตาม Attribute
-LP:GetAttributeChangedSignal("FishState"):Connect(function()
-    addLog("[STATE] "..tostring(LP:GetAttribute("FishState")))
-end)
-LP:GetAttributeChangedSignal("FishOn"):Connect(function()
-    addLog("[FishOn] "..tostring(LP:GetAttribute("FishOn")))
-end)
-LP:GetAttributeChangedSignal("RodOut"):Connect(function()
-    addLog("[RodOut] "..tostring(LP:GetAttribute("RodOut")))
 end)
 
--- ปุ่มเปิด/ปิด
-btnToggle.MouseButton1Click:Connect(function()
-    hookEnabled = not hookEnabled
-    if hookEnabled then
-        btnToggle.Text = "Hook: เปิด"
-        btnToggle.BackgroundColor3 = Color3.fromRGB(40, 140, 60)
-        addLog("[GUI] Hook เปิดแล้ว")
-    else
-        btnToggle.Text = "Hook: ปิด"
-        btnToggle.BackgroundColor3 = Color3.fromRGB(120, 40, 40)
-    end
-end)
-
--- ปุ่มทดสอบยิง
-btnCast.MouseButton1Click:Connect(function()
-    if not FA then
-        addLog("[ERR] ไม่เจอ FishingAction")
-        return
-    end
-    local char = LP.Character
-    local hrp = char and char:FindFirstChild("HumanoidRootPart")
-    if not hrp then
-        addLog("[ERR] ไม่เจอตัวละคร")
-        return
-    end
-    local pos = hrp.Position + hrp.CFrame.LookVector * 28
-    addLog("[TEST] Charge + Cast")
-    FA:FireServer("Charge")
-    task.wait(0.9)
-    FA:FireServer("Cast", Vector3.new(pos.X, -0.5, pos.Z), 1)
-    addLog("[TEST] ส่ง Cast แล้ว รอ 15 วิ")
-end)
-
-addLog("[GUI] พร้อม | FishState="..tostring(LP:GetAttribute("FishState")).." RodOut="..tostring(LP:GetAttribute("RodOut")))
-print(">>> Fishing Debug GUI พร้อม <<<")
+print("[FIH] v15 ready")
