@@ -1,205 +1,501 @@
--- =========================================================
--- FIH Auto Fish v15 (รอ 15 วิ หลัง Hooked → ได้ Rare++)
--- =========================================================
-print("[FIH] v15 loading...")
+-- ============================================================
+--  Auto Fish FIH + ObsidianUI (Single Script)
+-- ============================================================
+local FIH_ID = 91208628008828
+if game.PlaceId ~= FIH_ID then
+    warn("สคริปต์นี้ใช้ได้เฉพาะเกม FIH เท่านั้น")
+    return
+end
 
-local Players = game:GetService("Players")
-local RS = game:GetService("ReplicatedStorage")
-local LP = Players.LocalPlayer
+local Players    = game:GetService("Players")
+local RS         = game:GetService("ReplicatedStorage")
+local UIS        = game:GetService("UserInputService")
+local CAS        = game:GetService("ContextActionService")
+local RunService = game:GetService("RunService")
+local LP         = Players.LocalPlayer
 
-local Remotes = RS:WaitForChild("Remotes", 20)
-local FA = Remotes:WaitForChild("FishingAction", 20)
-local SG = Remotes:WaitForChild("ShowGear", 20)
-local HI = Remotes:FindFirstChild("HoldItem")
+-- ============================================================
+--  EMBED: ObsidianUI Library
+-- ============================================================
+local ObsidianUI = (function()
+    local TweenService = game:GetService("TweenService")
+    local UserInputService = game:GetService("UserInputService")
+    local PlayersSvc = game:GetService("Players")
 
-local GEAR = {Rod="PlasticRod", Reel="ClassicReel", Line="ClassicLine", Bait="ClassicBait"}
+    local THEME = {
+        Background = Color3.fromRGB(16, 17, 22),
+        Topbar     = Color3.fromRGB(22, 24, 32),
+        Panel      = Color3.fromRGB(20, 22, 29),
+        Card       = Color3.fromRGB(26, 29, 39),
+        CardHover  = Color3.fromRGB(33, 37, 50),
+        Stroke     = Color3.fromRGB(58, 65, 92),
+        Accent     = Color3.fromRGB(78, 118, 255),
+        AccentDim  = Color3.fromRGB(48, 56, 78),
+        Text       = Color3.fromRGB(235, 240, 255),
+        SubText    = Color3.fromRGB(160, 170, 198),
+        Success    = Color3.fromRGB(110, 235, 150),
+        Error      = Color3.fromRGB(255, 120, 120),
+    }
 
-local enabled = false
-local stats = {attempts=0, landed=0, fails=0, rare=0, startedAt=0}
-local statusText = "พร้อม"
-local lastArrayLen = 0
-local notifyMsg, notifyUntil = "", 0
+    local function addCorner(parent, radius)
+        local c = Instance.new("UICorner")
+        c.CornerRadius = UDim.new(0, radius or 8)
+        c.Parent = parent
+        return c
+    end
 
--- hook ดู Land (อ่าน array length)
-local oldNC
-oldNC = hookmetamethod(game, "__namecall", function(self, ...)
-    if getnamecallmethod() == "FireServer" and rawequal(self, FA) then
-        local a1, a2 = ...
-        if a1 == "Land" and type(a2) == "table" then
-            lastArrayLen = #a2
+    local function addStroke(parent, color, thickness)
+        local s = Instance.new("UIStroke")
+        s.Color = color or THEME.Stroke
+        s.Thickness = thickness or 1
+        s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+        s.Parent = parent
+        return s
+    end
+
+    local function tween(obj, info, props)
+        local t = TweenService:Create(obj, info, props)
+        t:Play()
+        return t
+    end
+
+    local function makeDraggable(dragHandle, targetFrame)
+        local dragging, dragStart, startPos
+        dragHandle.InputBegan:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1
+                or input.UserInputType == Enum.UserInputType.Touch then
+                dragging = true
+                dragStart = input.Position
+                startPos = targetFrame.Position
+                input.Changed:Connect(function()
+                    if input.UserInputState == Enum.UserInputState.End then
+                        dragging = false
+                    end
+                end)
+            end
+        end)
+        UserInputService.InputChanged:Connect(function(input)
+            if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
+                or input.UserInputType == Enum.UserInputType.Touch) then
+                local delta = input.Position - dragStart
+                targetFrame.Position = UDim2.new(
+                    startPos.X.Scale, startPos.X.Offset + delta.X,
+                    startPos.Y.Scale, startPos.Y.Offset + delta.Y
+                )
+            end
+        end)
+    end
+
+    local O = {}
+    O.__index = O
+
+    function O.CreateWindow(options)
+        options = options or {}
+        local titleText = options.title or "Obsidian Panel"
+        local winSize = options.size or UDim2.fromOffset(540, 340)
+        local accent = options.accent or THEME.Accent
+        local lp = PlayersSvc.LocalPlayer
+        local playerGui = lp:WaitForChild("PlayerGui")
+
+        local gui = Instance.new("ScreenGui")
+        gui.Name = "ObsidianUI_" .. titleText:gsub("%s+", "")
+        gui.ResetOnSpawn = false
+        gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+        gui.Parent = playerGui
+
+        local main = Instance.new("Frame")
+        main.Name = "MainWindow"
+        main.Size = winSize
+        main.Position = UDim2.new(0.5, -winSize.X.Offset / 2, 0.5, -winSize.Y.Offset / 2)
+        main.BackgroundColor3 = THEME.Background
+        main.BorderSizePixel = 0
+        main.Visible = (options.keyGate == nil)
+        main.Parent = gui
+        addCorner(main, 10)
+        addStroke(main, THEME.Stroke, 1.2)
+
+        local topbar = Instance.new("Frame")
+        topbar.Size = UDim2.new(1, 0, 0, 40)
+        topbar.BackgroundColor3 = THEME.Topbar
+        topbar.BorderSizePixel = 0
+        topbar.Parent = main
+        addCorner(topbar, 10)
+        makeDraggable(topbar, main)
+
+        local topbarCover = Instance.new("Frame")
+        topbarCover.Size = UDim2.new(1, 0, 0, 10)
+        topbarCover.Position = UDim2.new(0, 0, 1, -10)
+        topbarCover.BackgroundColor3 = THEME.Topbar
+        topbarCover.BorderSizePixel = 0
+        topbarCover.Parent = topbar
+
+        local titleLbl = Instance.new("TextLabel")
+        titleLbl.Size = UDim2.new(1, -90, 1, 0)
+        titleLbl.Position = UDim2.fromOffset(14, 0)
+        titleLbl.BackgroundTransparency = 1
+        titleLbl.Text = titleText
+        titleLbl.TextColor3 = THEME.Text
+        titleLbl.Font = Enum.Font.GothamBold
+        titleLbl.TextSize = 15
+        titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+        titleLbl.Parent = topbar
+
+        local minBtn = Instance.new("TextButton")
+        minBtn.Size = UDim2.fromOffset(26, 26)
+        minBtn.Position = UDim2.new(1, -64, 0, 7)
+        minBtn.BackgroundColor3 = THEME.CardHover
+        minBtn.Text = "—"
+        minBtn.TextColor3 = THEME.Text
+        minBtn.Font = Enum.Font.GothamBold
+        minBtn.TextSize = 13
+        minBtn.Parent = topbar
+        addCorner(minBtn, 6)
+
+        local closeBtn = Instance.new("TextButton")
+        closeBtn.Size = UDim2.fromOffset(26, 26)
+        closeBtn.Position = UDim2.new(1, -33, 0, 7)
+        closeBtn.BackgroundColor3 = THEME.CardHover
+        closeBtn.Text = "×"
+        closeBtn.TextColor3 = THEME.Text
+        closeBtn.Font = Enum.Font.GothamBold
+        closeBtn.TextSize = 16
+        closeBtn.Parent = topbar
+        addCorner(closeBtn, 6)
+
+        local miniBtn = Instance.new("TextButton")
+        miniBtn.Size = UDim2.fromOffset(110, 34)
+        miniBtn.Position = UDim2.new(0, 14, 0, 80)
+        miniBtn.BackgroundColor3 = THEME.Topbar
+        miniBtn.Text = titleText
+        miniBtn.TextColor3 = THEME.Text
+        miniBtn.Font = Enum.Font.GothamBold
+        miniBtn.TextSize = 12
+        miniBtn.Visible = false
+        miniBtn.Parent = gui
+        addCorner(miniBtn, 8)
+        addStroke(miniBtn, accent, 1.2)
+        makeDraggable(miniBtn, miniBtn)
+
+        minBtn.MouseButton1Click:Connect(function()
+            main.Visible = false
+            miniBtn.Visible = true
+        end)
+        miniBtn.MouseButton1Click:Connect(function()
+            miniBtn.Visible = false
+            main.Visible = true
+        end)
+        closeBtn.MouseButton1Click:Connect(function()
+            gui:Destroy()
+        end)
+
+        local sidebar = Instance.new("ScrollingFrame")
+        sidebar.Size = UDim2.new(0, 138, 1, -56)
+        sidebar.Position = UDim2.fromOffset(10, 48)
+        sidebar.BackgroundColor3 = THEME.Panel
+        sidebar.BorderSizePixel = 0
+        sidebar.ScrollBarThickness = 2
+        sidebar.CanvasSize = UDim2.new(0, 0, 0, 0)
+        sidebar.AutomaticCanvasSize = Enum.AutomaticSize.Y
+        sidebar.Parent = main
+        addCorner(sidebar, 8)
+
+        local sideLayout = Instance.new("UIListLayout")
+        sideLayout.Padding = UDim.new(0, 6)
+        sideLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+        sideLayout.Parent = sidebar
+
+        local sidePad = Instance.new("UIPadding")
+        sidePad.PaddingTop = UDim.new(0, 8)
+        sidePad.PaddingBottom = UDim.new(0, 8)
+        sidePad.Parent = sidebar
+
+        local contentArea = Instance.new("Frame")
+        contentArea.Size = UDim2.new(1, -166, 1, -56)
+        contentArea.Position = UDim2.fromOffset(156, 48)
+        contentArea.BackgroundColor3 = THEME.Panel
+        contentArea.BorderSizePixel = 0
+        contentArea.Parent = main
+        addCorner(contentArea, 8)
+
+        local window = {
+            Gui = gui,
+            Main = main,
+            Tabs = {},
+            ActiveTab = nil,
+            Accent = accent,
+        }
+
+        function window:AddTab(tabName)
+            local btn = Instance.new("TextButton")
+            btn.Size = UDim2.new(1, -16, 0, 32)
+            btn.BackgroundColor3 = THEME.Card
+            btn.Text = tabName
+            btn.TextColor3 = THEME.SubText
+            btn.Font = Enum.Font.GothamMedium
+            btn.TextSize = 13
+            btn.Parent = sidebar
+            addCorner(btn, 6)
+
+            local page = Instance.new("ScrollingFrame")
+            page.Name = "Tab_" .. tabName
+            page.Size = UDim2.new(1, -16, 1, -16)
+            page.Position = UDim2.fromOffset(8, 8)
+            page.BackgroundTransparency = 1
+            page.BorderSizePixel = 0
+            page.ScrollBarThickness = 3
+            page.CanvasSize = UDim2.new(0, 0, 0, 0)
+            page.AutomaticCanvasSize = Enum.AutomaticSize.Y
+            page.Visible = false
+            page.Parent = contentArea
+
+            local layout = Instance.new("UIListLayout")
+            layout.Padding = UDim.new(0, 8)
+            layout.SortOrder = Enum.SortOrder.LayoutOrder
+            layout.Parent = page
+
+            local pad = Instance.new("UIPadding")
+            pad.PaddingRight = UDim.new(0, 4)
+            pad.PaddingBottom = UDim.new(0, 8)
+            pad.Parent = page
+
+            local tab = { Button = btn, Page = page }
+            local function activate()
+                for _, other in ipairs(window.Tabs) do
+                    other.Page.Visible = false
+                    tween(other.Button, TweenInfo.new(0.15), {
+                        BackgroundColor3 = THEME.Card,
+                        TextColor3 = THEME.SubText,
+                    })
+                end
+                page.Visible = true
+                window.ActiveTab = tab
+                tween(btn, TweenInfo.new(0.15), {
+                    BackgroundColor3 = window.Accent,
+                    TextColor3 = Color3.new(1, 1, 1),
+                })
+            end
+            btn.MouseButton1Click:Connect(activate)
+            table.insert(window.Tabs, tab)
+            if #window.Tabs == 1 then activate() end
+
+            function tab:AddLabel(text)
+                local lbl = Instance.new("TextLabel")
+                lbl.Size = UDim2.new(1, 0, 0, 22)
+                lbl.BackgroundTransparency = 1
+                lbl.Text = text
+                lbl.TextColor3 = THEME.SubText
+                lbl.Font = Enum.Font.GothamMedium
+                lbl.TextSize = 12
+                lbl.TextXAlignment = Enum.TextXAlignment.Left
+                lbl.Parent = page
+                return lbl
+            end
+
+            function tab:AddButton(opts)
+                opts = opts or {}
+                local b = Instance.new("TextButton")
+                b.Size = UDim2.new(1, 0, 0, 36)
+                b.BackgroundColor3 = THEME.Card
+                b.Text = opts.title or "Button"
+                b.TextColor3 = THEME.Text
+                b.Font = Enum.Font.GothamMedium
+                b.TextSize = 13
+                b.Parent = page
+                addCorner(b, 7)
+                addStroke(b, THEME.Stroke, 1)
+                b.MouseEnter:Connect(function()
+                    tween(b, TweenInfo.new(0.12), { BackgroundColor3 = THEME.CardHover })
+                end)
+                b.MouseLeave:Connect(function()
+                    tween(b, TweenInfo.new(0.12), { BackgroundColor3 = THEME.Card })
+                end)
+                b.MouseButton1Click:Connect(function()
+                    if type(opts.callback) == "function" then opts.callback() end
+                end)
+                return b
+            end
+
+            function tab:AddToggle(opts)
+                opts = opts or {}
+                local value = opts.default == true
+                local callback = opts.callback
+                local row = Instance.new("TextButton")
+                row.Size = UDim2.new(1, 0, 0, 38)
+                row.BackgroundColor3 = THEME.Card
+                row.Text = ""
+                row.AutoButtonColor = false
+                row.Parent = page
+                addCorner(row, 7)
+                addStroke(row, THEME.Stroke, 1)
+
+                local lbl = Instance.new("TextLabel")
+                lbl.Size = UDim2.new(1, -66, 1, 0)
+                lbl.Position = UDim2.fromOffset(12, 0)
+                lbl.BackgroundTransparency = 1
+                lbl.Text = opts.title or "Toggle"
+                lbl.TextColor3 = THEME.Text
+                lbl.Font = Enum.Font.GothamMedium
+                lbl.TextSize = 13
+                lbl.TextXAlignment = Enum.TextXAlignment.Left
+                lbl.Parent = row
+
+                local switchBg = Instance.new("Frame")
+                switchBg.Size = UDim2.fromOffset(40, 20)
+                switchBg.Position = UDim2.new(1, -52, 0.5, -10)
+                switchBg.BackgroundColor3 = value and window.Accent or THEME.AccentDim
+                switchBg.BorderSizePixel = 0
+                switchBg.Parent = row
+                addCorner(switchBg, 10)
+
+                local knob = Instance.new("Frame")
+                knob.Size = UDim2.fromOffset(14, 14)
+                knob.Position = value and UDim2.fromOffset(23, 3) or UDim2.fromOffset(3, 3)
+                knob.BackgroundColor3 = Color3.new(1, 1, 1)
+                knob.BorderSizePixel = 0
+                knob.Parent = switchBg
+                addCorner(knob, 7)
+
+                local function setValue(newVal, silent)
+                    value = newVal == true
+                    tween(switchBg, TweenInfo.new(0.15), {
+                        BackgroundColor3 = value and window.Accent or THEME.AccentDim,
+                    })
+                    tween(knob, TweenInfo.new(0.15), {
+                        Position = value and UDim2.fromOffset(23, 3) or UDim2.fromOffset(3, 3),
+                    })
+                    if not silent and type(callback) == "function" then
+                        callback(value)
+                    end
+                end
+                row.MouseButton1Click:Connect(function() setValue(not value, false) end)
+                return {
+                    Set = function(_, v) setValue(v, false) end,
+                    Get = function() return value end,
+                }
+            end
+
+            function tab:AddSlider(opts)
+                opts = opts or {}
+                local minVal = opts.min or 0
+                local maxVal = opts.max or 100
+                local step = opts.step or 1
+                local suffix = opts.suffix or ""
+                local callback = opts.callback
+                local value = math.clamp(opts.default or minVal, minVal, maxVal)
+
+                local box = Instance.new("Frame")
+                box.Size = UDim2.new(1, 0, 0, 52)
+                box.BackgroundColor3 = THEME.Card
+                box.BorderSizePixel = 0
+                box.Parent = page
+                addCorner(box, 7)
+                addStroke(box, THEME.Stroke, 1)
+
+                local lbl = Instance.new("TextLabel")
+                lbl.Size = UDim2.new(1, -90, 0, 22)
+                lbl.Position = UDim2.fromOffset(12, 6)
+                lbl.BackgroundTransparency = 1
+                lbl.Text = opts.title or "Slider"
+                lbl.TextColor3 = THEME.Text
+                lbl.Font = Enum.Font.GothamMedium
+                lbl.TextSize = 13
+                lbl.TextXAlignment = Enum.TextXAlignment.Left
+                lbl.Parent = box
+
+                local valLbl = Instance.new("TextLabel")
+                valLbl.Size = UDim2.fromOffset(76, 22)
+                valLbl.Position = UDim2.new(1, -88, 0, 6)
+                valLbl.BackgroundTransparency = 1
+                valLbl.TextColor3 = window.Accent
+                valLbl.Font = Enum.Font.GothamBold
+                valLbl.TextSize = 12
+                valLbl.TextXAlignment = Enum.TextXAlignment.Right
+                valLbl.Parent = box
+
+                local track = Instance.new("Frame")
+                track.Size = UDim2.new(1, -24, 0, 8)
+                track.Position = UDim2.fromOffset(12, 34)
+                track.BackgroundColor3 = THEME.AccentDim
+                track.BorderSizePixel = 0
+                track.Parent = box
+                addCorner(track, 4)
+
+                local fill = Instance.new("Frame")
+                fill.Size = UDim2.new(0, 0, 1, 0)
+                fill.BackgroundColor3 = window.Accent
+                fill.BorderSizePixel = 0
+                fill.Parent = track
+                addCorner(fill, 4)
+
+                local knob = Instance.new("Frame")
+                knob.Size = UDim2.fromOffset(14, 14)
+                knob.AnchorPoint = Vector2.new(0.5, 0.5)
+                knob.Position = UDim2.new(0, 0, 0.5, 0)
+                knob.BackgroundColor3 = Color3.new(1, 1, 1)
+                knob.BorderSizePixel = 0
+                knob.Parent = track
+                addCorner(knob, 7)
+
+                local function roundStep(v)
+                    local snapped = math.floor((v - minVal) / step + 0.5) * step + minVal
+                    return math.clamp(snapped, minVal, maxVal)
+                end
+                local function render()
+                    local ratio = (maxVal > minVal) and ((value - minVal) / (maxVal - minVal)) or 0
+                    fill.Size = UDim2.new(ratio, 0, 1, 0)
+                    knob.Position = UDim2.new(ratio, 0, 0.5, 0)
+                    valLbl.Text = string.format("%.3f%s", value, suffix)
+                end
+                local function setValue(v, silent)
+                    value = roundStep(v)
+                    render()
+                    if not silent and type(callback) == "function" then
+                        callback(value)
+                    end
+                end
+                local sliding = false
+                local function updateFromInput(input)
+                    local relX = input.Position.X - track.AbsolutePosition.X
+                    local ratio = math.clamp(relX / math.max(track.AbsoluteSize.X, 1), 0, 1)
+                    setValue(minVal + (maxVal - minVal) * ratio, false)
+                end
+                track.InputBegan:Connect(function(input)
+                    if input.UserInputType == Enum.UserInputType.MouseButton1
+                        or input.UserInputType == Enum.UserInputType.Touch then
+                        sliding = true
+                        updateFromInput(input)
+                    end
+                end)
+                UserInputService.InputChanged:Connect(function(input)
+                    if sliding and (input.UserInputType == Enum.UserInputType.MouseMovement
+                        or input.UserInputType == Enum.UserInputType.Touch) then
+                        updateFromInput(input)
+                    end
+                end)
+                UserInputService.InputEnded:Connect(function(input)
+                    if input.UserInputType == Enum.UserInputType.MouseButton1
+                        or input.UserInputType == Enum.UserInputType.Touch then
+                        sliding = false
+                    end
+                end)
+                render()
+                return {
+                    Set = function(_, v) setValue(v, false) end,
+                    Get = function() return value end,
+                }
+            end
+
+            return tab
         end
-    end
-    return oldNC(self, ...)
-end)
 
-local function notify(msg)
-    notifyMsg, notifyUntil = msg, tick() + 5
-    print("[FIH] " .. msg)
-end
-
-local function doCycle()
-    if not enabled then return end
-    if LP:GetAttribute("RodOut") ~= true then statusText = "รอถือเบ็ด"; task.wait(0.5); return end
-    if LP:GetAttribute("CastAim") ~= true then statusText = "หันไปทางน้ำ"; task.wait(0.5); return end
-
-    lastArrayLen = 0
-    stats.attempts = stats.attempts + 1
-
-    -- ShowGear + Charge
-    pcall(function() SG:FireServer(GEAR) end)
-    if HI then pcall(function() HI:FireServer(GEAR.Rod, GEAR.Reel, GEAR.Line) end) end
-    task.wait(0.15)
-    statusText = "Charge"
-    pcall(function() FA:FireServer("Charge") end)
-    task.wait(0.75)
-
-    -- Cast
-    local hrp = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
-    if not hrp then return end
-    local pos = Vector3.new(hrp.Position.X, 0.5, hrp.Position.Z)
-    statusText = "Cast"
-    pcall(function() FA:FireServer("Cast", pos, 1, nil, nil, nil, GEAR.Bait, GEAR.Rod) end)
-
-    -- รอปลากัด (state == "bite")
-    statusText = "รอปลากัด..."
-    local bite = false
-    local t = tick()
-    while tick() - t < 12 and enabled do
-        local s = LP:GetAttribute("FishState")
-        if s == "bite" then bite = true; break end
-        if s == "ready" or s == "idle" then break end
-        task.wait(0.05)
-    end
-    if not bite then
-        statusText = "ไม่กัด"
-        stats.fails = stats.fails + 1
-        pcall(function() FA:FireServer("Stop") end)
-        task.wait(0.5); return
+        return window
     end
 
-    -- Hooked
-    statusText = "Hooked"
-    pcall(function() FA:FireServer("Hooked") end)
+    return O
+end)()
 
-    -- ⭐ รอ 15 วิ ให้เกมสร้าง array เอง (Rare++)
-    statusText = "รอ reel/วงแหวน 15 วิ..."
-    local t2 = tick()
-    while tick() - t2 < 15 and enabled do
-        local s = LP:GetAttribute("FishState")
-        if s == "landing" then break end -- เกมยิง Land เองแล้ว
-        task.wait(0.1)
-    end
-
-    -- ถ้ายังไม่จบ -> fallback Land {14} (common)
-    local s = LP:GetAttribute("FishState")
-    if s ~= "landing" then
-        statusText = "fallback Land {14}"
-        pcall(function()
-            FA:FireServer("Land", {14}, 0, {Rod=GEAR.Rod, Line=GEAR.Line, Reel=GEAR.Reel})
-        end)
-        task.wait(0.5)
-    end
-
-    -- สรุป
-    stats.landed = stats.landed + 1
-    if lastArrayLen >= 5 then
-        stats.rare = stats.rare + 1
-        notify("🎣 Rare++! (array " .. lastArrayLen .. " ตัว)")
-    else
-        notify("🎣 ได้ปลา (array " .. lastArrayLen .. ")")
-    end
-    task.wait(1.5)
-end
-
--- Loop
-task.spawn(function()
-    while true do
-        task.wait(0.2)
-        if enabled then pcall(doCycle) end
-    end
-end)
-
--- GUI (สั้นๆ)
-local sg = Instance.new("ScreenGui")
-sg.Name = "FIH_v15"; sg.ResetOnSpawn = false; sg.Parent = LP:WaitForChild("PlayerGui")
-
-local frame = Instance.new("Frame")
-frame.Size = UDim2.new(0, 290, 0, 240); frame.Position = UDim2.new(0, 15, 0, 60)
-frame.BackgroundColor3 = Color3.fromRGB(25,25,35); frame.BorderSizePixel = 0; frame.Active = true
-frame.Parent = sg; Instance.new("UICorner", frame).CornerRadius = UDim.new(0,8)
-
-local bar = Instance.new("Frame")
-bar.Size = UDim2.new(1,0,0,26); bar.BackgroundColor3 = Color3.fromRGB(45,45,60); bar.Parent = frame
-Instance.new("UICorner", bar).CornerRadius = UDim.new(0,8)
-
-local title = Instance.new("TextLabel")
-title.Size = UDim2.new(1,-10,1,0); title.Position = UDim2.new(0,8,0,0)
-title.BackgroundTransparency = 1; title.Text = "FIH Auto Fish v15"
-title.TextColor3 = Color3.new(1,1,1); title.TextScaled = true
-title.Font = Enum.Font.GothamBold; title.TextXAlignment = Enum.TextXAlignment.Left; title.Parent = bar
-
-local info = Instance.new("TextLabel")
-info.Size = UDim2.new(1,-20,0,145); info.Position = UDim2.new(0,10,0,30)
-info.BackgroundTransparency = 1; info.TextColor3 = Color3.fromRGB(220,220,220)
-info.TextScaled = true; info.Font = Enum.Font.Gotham; info.TextWrapped = true
-info.TextYAlignment = Enum.TextYAlignment.Top; info.Text = "พร้อม"; info.Parent = frame
-
-local ntf = Instance.new("TextLabel")
-ntf.Size = UDim2.new(1,-20,0,24); ntf.Position = UDim2.new(0,10,0,175)
-ntf.BackgroundColor3 = Color3.fromRGB(60,120,60); ntf.TextColor3 = Color3.new(1,1,1)
-ntf.TextScaled = true; ntf.Font = Enum.Font.GothamBold; ntf.Text = ""; ntf.Visible = false
-ntf.Parent = frame; Instance.new("UICorner", ntf).CornerRadius = UDim.new(0,5)
-
-local btn = Instance.new("TextButton")
-btn.Size = UDim2.new(0.9,0,0,34); btn.Position = UDim2.new(0.05,0,0,203)
-btn.BackgroundColor3 = Color3.fromRGB(40,140,60); btn.TextColor3 = Color3.new(1,1,1)
-btn.TextScaled = true; btn.Text = "เริ่มออโต้"; btn.Font = Enum.Font.GothamBold
-btn.Parent = frame; Instance.new("UICorner", btn).CornerRadius = UDim.new(0,6)
-
-local dragging, dragStart, startPos
-bar.InputBegan:Connect(function(i)
-    if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-        dragging, dragStart, startPos = true, i.Position, frame.Position
-    end
-end)
-bar.InputChanged:Connect(function(i)
-    if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
-        local d = i.Position - dragStart
-        frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset+d.X, startPos.Y.Scale, startPos.Y.Offset+d.Y)
-    end
-end)
-bar.InputEnded:Connect(function(i)
-    if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then dragging = false end
-end)
-
-local lastToggle = 0
-btn.MouseButton1Click:Connect(function()
-    if tick() - lastToggle < 0.6 then return end
-    lastToggle = tick()
-    enabled = not enabled
-    if enabled then
-        stats.startedAt = tick()
-        btn.Text = "หยุดออโต้"; btn.BackgroundColor3 = Color3.fromRGB(200,140,40)
-    else
-        btn.Text = "เริ่มออโต้"; btn.BackgroundColor3 = Color3.fromRGB(40,140,60)
-        pcall(function() FA:FireServer("Stop") end)
-    end
-end)
-
-task.spawn(function()
-    while true do
-        task.wait(0.5)
-        local el = stats.startedAt > 0 and (tick() - stats.startedAt) or 0
-        pcall(function()
-            info.Text = string.format(
-                "รอบ: %d | ได้: %d | Rare++: %d\nพลาด: %d | เวลา: %d วิ\narray ล่าสุด: %d\nstate: %s\n%s",
-                stats.attempts, stats.landed, stats.rare, stats.fails,
-                math.floor(el), lastArrayLen,
-                LP:GetAttribute("FishState") or "?", enabled and statusText or "หยุด")
-            if tick() < notifyUntil then ntf.Visible = true; ntf.Text = notifyMsg
-            else ntf.Visible = false end
-        end)
-    end
-end)
-
-print("[FIH] v15 ready")
+-- ============================================================
+--  MAIN SCRIPT: Auto Fish FIH Logic
+-- ============================================================
+local Shared    = RS:WaitForChild("Shared")
+local Net       
